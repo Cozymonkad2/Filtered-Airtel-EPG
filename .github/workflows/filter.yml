@@ -1,0 +1,145 @@
+
+name: Update Filtered Airtel EPG
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  filter:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download and filter EPG
+        run: |
+          python - <<'PY'
+          import copy
+          import gzip
+          import os
+          import shutil
+          import urllib.request
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+
+          SOURCE = (
+              "https://raw.githubusercontent.com/"
+              "MrXtron/XtroEPG/main/AirtelTV/airteltv.xml.gz"
+          )
+
+          CHANNELS = {
+              "SonyYay.in@SD",
+              "DisneyChannel.in@HD",
+              "Unite8Sports1.in@HD",
+          }
+
+          os.makedirs("epg", exist_ok=True)
+
+          source_file = "/tmp/airteltv.xml.gz"
+
+          print("Downloading latest XtroEPG file...")
+
+          request = urllib.request.Request(
+              SOURCE,
+              headers={"User-Agent": "Filtered-EPG-Builder"}
+          )
+
+          with urllib.request.urlopen(request, timeout=180) as response:
+              with open(source_file, "wb") as output:
+                  shutil.copyfileobj(response, output)
+
+          print("Filtering selected channels...")
+
+          counts = Counter()
+          found_channels = set()
+
+          with gzip.open(source_file, "rb") as source:
+              events = ET.iterparse(source, events=("start", "end"))
+              _, source_root = next(events)
+
+              output_root = ET.Element(
+                  source_root.tag,
+                  source_root.attrib
+              )
+
+              for event, elem in events:
+                  if event != "end":
+                      continue
+
+                  if elem.tag == "channel":
+                      channel_id = elem.get("id")
+
+                      if channel_id in CHANNELS:
+                          output_root.append(copy.deepcopy(elem))
+                          found_channels.add(channel_id)
+
+                      source_root.clear()
+
+                  elif elem.tag == "programme":
+                      channel_id = elem.get("channel")
+
+                      if channel_id in CHANNELS:
+                          output_root.append(copy.deepcopy(elem))
+                          counts[channel_id] += 1
+
+                      source_root.clear()
+
+          missing = CHANNELS - found_channels
+
+          if missing:
+              raise RuntimeError(
+                  "Missing channel definitions: " + str(missing)
+              )
+
+          empty = [c for c in CHANNELS if counts[c] == 0]
+
+          if empty:
+              raise RuntimeError(
+                  "No programme data found for: " + str(empty)
+              )
+
+          xml_data = ET.tostring(
+              output_root,
+              encoding="utf-8",
+              xml_declaration=True
+          )
+
+          output_file = "epg/selected.xml.gz"
+
+          # Fixed timestamp prevents needless commits
+          # when the source EPG has not changed.
+          with open(output_file, "wb") as raw:
+              with gzip.GzipFile(
+                  fileobj=raw,
+                  mode="wb",
+                  compresslevel=6,
+                  mtime=0
+              ) as compressed:
+                  compressed.write(xml_data)
+
+          print("Filtered EPG created successfully.")
+
+          for channel, count in counts.items():
+              print(channel, ":", count, "programmes")
+          PY
+
+      - name: Publish updated EPG
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add epg/selected.xml.gz
+
+          if git diff --cached --quiet; then
+            echo "No EPG changes. Nothing to publish."
+          else
+            git commit -m "Update filtered Airtel EPG"
+            git push
+          fi
+         
