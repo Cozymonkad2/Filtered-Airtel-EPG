@@ -37,6 +37,7 @@ jobs:
               "SonyYay.in@SD",
               "DisneyChannel.in@HD",
               "Unite8Sports1.in@HD",
+              "SonyEntertainmentTelevision.in@HD"
           }
 
           os.makedirs("epg", exist_ok=True)
